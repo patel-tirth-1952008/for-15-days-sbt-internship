@@ -7,6 +7,17 @@ namespace LiveAuctionHub.Models
         public decimal CurrentBid { get; set; } = 25000.00m;
         public string HighestBidder { get; set; } = "Starting Price";
         public List<BidHistory> History { get; set; } = new();
+
+        // Server-synchronized state
+        public bool HasStarted { get; set; } = false;
+        public DateTime? EndTimeUtc { get; set; } = null;
+
+        // Dynamically calculate remaining seconds from server UTC clock
+        public int RemainingSeconds => (HasStarted && EndTimeUtc.HasValue)
+            ? Math.Max(0, (int)(EndTimeUtc.Value - DateTime.UtcNow).TotalSeconds)
+            : 0;
+
+        public bool IsClosed => HasStarted && RemainingSeconds <= 0;
     }
 
     public class BidHistory

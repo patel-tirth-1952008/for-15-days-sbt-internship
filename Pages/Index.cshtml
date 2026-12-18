@@ -19,7 +19,7 @@
     <div class="row mb-4">
         <div class="col text-center">
             <h2 class="fw-bold text-dark">⚡ Live Real-Time Auction Hub</h2>
-            <p class="text-muted">Powered by ASP.NET Core SignalR WebSockets</p>
+            <p class="text-muted">Server-Synchronized ASP.NET Core SignalR WebSockets</p>
         </div>
     </div>
 
@@ -28,7 +28,7 @@
         <div class="col-md-7">
             <div class="card shadow-sm border-0 rounded-4 p-4">
                 <div class="d-flex justify-content-between align-items-center mb-3">
-                    <span class="badge bg-danger px-3 py-2 fs-6 animate-pulse" id="liveBadge">🔴 LIVE BIDDING</span>
+                    <span class="badge bg-secondary px-3 py-2 fs-6" id="liveBadge">⏳ AWAITING FIRST BID</span>
                     <span class="text-muted small fw-bold" id="connectionStatus">Connecting...</span>
                 </div>
 
@@ -42,7 +42,7 @@
                 </div>
 
                 <!-- Bid Input Form -->
-                <div class="card p-3 border-0 bg-white shadow-sm rounded-3" id="bidFormContainer">
+                <div class="card p-3 border-0 bg-white shadow-sm rounded-3">
                     <h5 class="fw-bold mb-3">Place Your Bid</h5>
                     <div class="row g-2">
                         <div class="col-md-5">
@@ -71,7 +71,7 @@
             <div class="card shadow-sm border-0 rounded-4 p-4 h-100">
                 <h5 class="fw-bold mb-3">Live Bid History</h5>
                 <div class="overflow-auto" style="max-height: 420px;" id="bidHistoryList">
-                    <p class="text-muted small">No bids yet. Be the first to bid!</p>
+                    <p class="text-muted small">No bids yet. Place the first bid to start the 60s countdown!</p>
                 </div>
             </div>
         </div>
@@ -82,93 +82,121 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.0/signalr.min.js"></script>
 <script>
     let currentBidValue = 0;
-    let timeLeft = 60;
+    let serverRemainingSeconds = 0;
     let timerInterval = null;
-    let isAuctionOpen = true;
+    let isAuctionActive = false;
+    let isClosed = false;
 
     const connection = new signalR.HubConnectionBuilder()
         .withUrl("/auctionHub")
         .withAutomaticReconnect()
         .build();
 
-    // SignalR Lifecycle Handlers
-    connection.onreconnecting(() => {
-        document.getElementById("connectionStatus").innerHTML = "🟡 Reconnecting...";
-        document.getElementById("connectionStatus").className = "text-warning fw-bold small";
-    });
-
-    connection.onreconnected(() => {
-        document.getElementById("connectionStatus").innerHTML = "🟢 Connected (Live)";
-        document.getElementById("connectionStatus").className = "text-success fw-bold small";
-        connection.invoke("GetCurrentState");
-    });
-
-    connection.onclose(() => {
-        document.getElementById("connectionStatus").innerHTML = "🔴 Disconnected";
-        document.getElementById("connectionStatus").className = "text-danger fw-bold small";
-    });
-
-    // Start Connection
     connection.start().then(() => {
-        document.getElementById("connectionStatus").innerHTML = "🟢 Connected (Live)";
-        document.getElementById("connectionStatus").className = "text-success fw-bold small";
         connection.invoke("GetCurrentState");
-        startTimer();
     }).catch(err => {
-        document.getElementById("connectionStatus").innerHTML = "🔴 Offline";
-        document.getElementById("connectionStatus").className = "text-danger fw-bold small";
+        document.getElementById("connectionStatus").innerText = "🔴 Offline";
         console.error(err);
     });
 
-    // Receive initial state
     connection.on("ReceiveAuctionState", function (item) {
-        updateUI(item);
+        syncState(item);
     });
 
-    // Receive live broadcasted bid
     connection.on("ReceiveNewBid", function (item) {
-        updateUI(item);
-        if (isAuctionOpen) {
-            timeLeft = 60; // Reset timer upon receiving a new bid to keep auction active
-        }
+        syncState(item);
     });
 
-    // Handle Bid Rejection
     connection.on("BidRejected", function (msg) {
         alert("❌ " + msg);
     });
 
-    function updateUI(item) {
+    function syncState(item) {
         currentBidValue = item.currentBid;
+        isClosed = item.isClosed;
+        isAuctionActive = item.hasStarted && !item.isClosed;
+        serverRemainingSeconds = item.remainingSeconds;
+
         document.getElementById("itemTitle").innerText = item.title;
         document.getElementById("itemDesc").innerText = item.description;
         document.getElementById("currentPrice").innerText = "₹" + Number(item.currentBid).toLocaleString('en-IN');
         document.getElementById("highestBidder").innerText = item.highestBidder;
         document.getElementById("bidAmount").value = item.currentBid + 500;
 
+        // Render Bid History
         const list = document.getElementById("bidHistoryList");
         list.innerHTML = "";
         if (!item.history || item.history.length === 0) {
-            list.innerHTML = '<p class="text-muted small">No bids yet. Be the first to bid!</p>';
-            return;
+            list.innerHTML = '<p class="text-muted small">No bids yet. Place the first bid to start the 60s countdown!</p>';
+        } else {
+            item.history.forEach(b => {
+                const div = document.createElement("div");
+                div.className = "p-2 mb-2 bg-light border-start border-4 border-success rounded d-flex justify-content-between align-items-center shadow-sm";
+                div.innerHTML = `
+                    <div>
+                        <strong>${b.bidder}</strong>
+                        <div class="text-muted small">${b.timeStamp}</div>
+                    </div>
+                    <span class="badge bg-success fs-6">₹${Number(b.amount).toLocaleString('en-IN')}</span>
+                `;
+                list.appendChild(div);
+            });
         }
 
-        item.history.forEach(b => {
-            const div = document.createElement("div");
-            div.className = "p-2 mb-2 bg-light border-start border-4 border-success rounded d-flex justify-content-between align-items-center shadow-sm";
-            div.innerHTML = `
-                <div>
-                    <strong>${b.bidder}</strong>
-                    <div class="text-muted small">${b.timeStamp}</div>
-                </div>
-                <span class="badge bg-success fs-6">₹${Number(b.amount).toLocaleString('en-IN')}</span>
-            `;
-            list.appendChild(div);
-        });
+        // Manage Timer and Badges based on Server State
+        if (!item.hasStarted) {
+            // State 1: Auction not started yet
+            clearInterval(timerInterval);
+            document.getElementById("liveBadge").className = "badge bg-secondary px-3 py-2 fs-6";
+            document.getElementById("liveBadge").innerText = "⏳ AWAITING FIRST BID";
+            document.getElementById("connectionStatus").innerText = "Waiting for 1st bid to start timer";
+            document.getElementById("connectionStatus").className = "text-muted fw-bold small";
+        } else if (item.isClosed) {
+            // State 2: Auction ended
+            clearInterval(timerInterval);
+            document.getElementById("liveBadge").className = "badge bg-dark px-3 py-2 fs-6";
+            document.getElementById("liveBadge").innerText = "🔒 CLOSED";
+            document.getElementById("connectionStatus").innerText = `🔴 WINNER: ${item.highestBidder}`;
+            document.getElementById("connectionStatus").className = "text-danger fw-bold small";
+            document.getElementById("bidBtn").disabled = true;
+            document.querySelectorAll(".quick-bid-btn").forEach(btn => btn.disabled = true);
+        } else {
+            // State 3: Active bidding war - Synchronize timer
+            document.getElementById("liveBadge").className = "badge bg-danger px-3 py-2 fs-6 animate-pulse";
+            document.getElementById("liveBadge").innerText = "🔴 LIVE BIDDING";
+            startSynchronizedCountdown(serverRemainingSeconds);
+        }
+    }
+
+    function startSynchronizedCountdown(seconds) {
+        if (timerInterval) clearInterval(timerInterval);
+        let currentSeconds = seconds;
+
+        updateTimerText(currentSeconds);
+
+        timerInterval = setInterval(() => {
+            if (currentSeconds > 0) {
+                currentSeconds--;
+                updateTimerText(currentSeconds);
+            } else {
+                clearInterval(timerInterval);
+                document.getElementById("liveBadge").className = "badge bg-dark px-3 py-2 fs-6";
+                document.getElementById("liveBadge").innerText = "🔒 CLOSED";
+                document.getElementById("connectionStatus").innerText = "🔴 AUCTION CLOSED";
+                document.getElementById("connectionStatus").className = "text-danger fw-bold small";
+                document.getElementById("bidBtn").disabled = true;
+                document.querySelectorAll(".quick-bid-btn").forEach(btn => btn.disabled = true);
+            }
+        }, 1000);
+    }
+
+    function updateTimerText(sec) {
+        document.getElementById("connectionStatus").innerText = `🟢 Live (Ends in: ${sec}s)`;
+        document.getElementById("connectionStatus").className = "text-success fw-bold small";
     }
 
     function placeCustomBid() {
-        if (!isAuctionOpen) { alert("Auction has ended!"); return; }
+        if (isClosed) { alert("Auction has ended!"); return; }
         const name = document.getElementById("bidderName").value.trim();
         const amount = parseFloat(document.getElementById("bidAmount").value);
         if (!name) { alert("Please enter your name!"); return; }
@@ -180,28 +208,9 @@
     }
 
     function quickBid(increment) {
-        if (!isAuctionOpen) { alert("Auction has ended!"); return; }
+        if (isClosed) { alert("Auction has ended!"); return; }
         const name = document.getElementById("bidderName").value.trim();
         if (!name) { alert("Please enter your name!"); return; }
         connection.invoke("SubmitBid", name, currentBidValue + increment);
-    }
-
-    function startTimer() {
-        if (timerInterval) clearInterval(timerInterval);
-        timerInterval = setInterval(() => {
-            if (timeLeft > 0) {
-                timeLeft--;
-                document.getElementById("connectionStatus").innerText = `🟢 Live (Ends in: ${timeLeft}s)`;
-            } else {
-                clearInterval(timerInterval);
-                isAuctionOpen = false;
-                document.getElementById("connectionStatus").innerText = "🔴 AUCTION CLOSED";
-                document.getElementById("connectionStatus").className = "text-danger fw-bold small";
-                document.getElementById("liveBadge").className = "badge bg-secondary px-3 py-2 fs-6";
-                document.getElementById("liveBadge").innerText = "🔒 CLOSED";
-                document.getElementById("bidBtn").disabled = true;
-                document.querySelectorAll(".quick-bid-btn").forEach(btn => btn.disabled = true);
-            }
-        }, 1000);
     }
 </script>
