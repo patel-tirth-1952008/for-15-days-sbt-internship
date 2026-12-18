@@ -1,0 +1,207 @@
+﻿@page
+@model IndexModel
+@{
+    ViewData["Title"] = "Live Auction Hub";
+}
+
+<style>
+    .animate-pulse {
+        animation: pulse 1.5s infinite;
+    }
+    @@keyframes pulse {
+        0% { opacity: 1; transform: scale(1); }
+        50% { opacity: 0.6; transform: scale(0.98); }
+        100% { opacity: 1; transform: scale(1); }
+    }
+</style>
+
+<div class="container py-4">
+    <div class="row mb-4">
+        <div class="col text-center">
+            <h2 class="fw-bold text-dark">⚡ Live Real-Time Auction Hub</h2>
+            <p class="text-muted">Powered by ASP.NET Core SignalR WebSockets</p>
+        </div>
+    </div>
+
+    <div class="row g-4">
+        <!-- Item Card -->
+        <div class="col-md-7">
+            <div class="card shadow-sm border-0 rounded-4 p-4">
+                <div class="d-flex justify-content-between align-items-center mb-3">
+                    <span class="badge bg-danger px-3 py-2 fs-6 animate-pulse" id="liveBadge">🔴 LIVE BIDDING</span>
+                    <span class="text-muted small fw-bold" id="connectionStatus">Connecting...</span>
+                </div>
+
+                <h3 class="fw-bold" id="itemTitle">Loading...</h3>
+                <p class="text-secondary" id="itemDesc"></p>
+
+                <div class="p-4 my-3 bg-light rounded-4 text-center border">
+                    <div class="text-uppercase small text-muted fw-bold">Current Highest Bid</div>
+                    <div class="display-4 fw-bold text-success my-2" id="currentPrice">₹0</div>
+                    <div class="text-dark">Leading Bidder: <span class="badge bg-dark fs-6" id="highestBidder">-</span></div>
+                </div>
+
+                <!-- Bid Input Form -->
+                <div class="card p-3 border-0 bg-white shadow-sm rounded-3" id="bidFormContainer">
+                    <h5 class="fw-bold mb-3">Place Your Bid</h5>
+                    <div class="row g-2">
+                        <div class="col-md-5">
+                            <input type="text" id="bidderName" class="form-control" placeholder="Your Name" />
+                        </div>
+                        <div class="col-md-4">
+                            <input type="number" id="bidAmount" class="form-control" placeholder="Amount (₹)" />
+                        </div>
+                        <div class="col-md-3">
+                            <button id="bidBtn" class="btn btn-warning w-100 fw-bold" onclick="placeCustomBid()">Bid Now</button>
+                        </div>
+                    </div>
+
+                    <!-- Quick Bid Buttons -->
+                    <div class="d-flex gap-2 mt-3">
+                        <button class="btn btn-outline-secondary btn-sm flex-fill quick-bid-btn" onclick="quickBid(500)">+ ₹500</button>
+                        <button class="btn btn-outline-secondary btn-sm flex-fill quick-bid-btn" onclick="quickBid(1000)">+ ₹1,000</button>
+                        <button class="btn btn-outline-secondary btn-sm flex-fill quick-bid-btn" onclick="quickBid(5000)">+ ₹5,000</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Live Bid Activity Feed -->
+        <div class="col-md-5">
+            <div class="card shadow-sm border-0 rounded-4 p-4 h-100">
+                <h5 class="fw-bold mb-3">Live Bid History</h5>
+                <div class="overflow-auto" style="max-height: 420px;" id="bidHistoryList">
+                    <p class="text-muted small">No bids yet. Be the first to bid!</p>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- SignalR JavaScript Client -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.0/signalr.min.js"></script>
+<script>
+    let currentBidValue = 0;
+    let timeLeft = 60;
+    let timerInterval = null;
+    let isAuctionOpen = true;
+
+    const connection = new signalR.HubConnectionBuilder()
+        .withUrl("/auctionHub")
+        .withAutomaticReconnect()
+        .build();
+
+    // SignalR Lifecycle Handlers
+    connection.onreconnecting(() => {
+        document.getElementById("connectionStatus").innerHTML = "🟡 Reconnecting...";
+        document.getElementById("connectionStatus").className = "text-warning fw-bold small";
+    });
+
+    connection.onreconnected(() => {
+        document.getElementById("connectionStatus").innerHTML = "🟢 Connected (Live)";
+        document.getElementById("connectionStatus").className = "text-success fw-bold small";
+        connection.invoke("GetCurrentState");
+    });
+
+    connection.onclose(() => {
+        document.getElementById("connectionStatus").innerHTML = "🔴 Disconnected";
+        document.getElementById("connectionStatus").className = "text-danger fw-bold small";
+    });
+
+    // Start Connection
+    connection.start().then(() => {
+        document.getElementById("connectionStatus").innerHTML = "🟢 Connected (Live)";
+        document.getElementById("connectionStatus").className = "text-success fw-bold small";
+        connection.invoke("GetCurrentState");
+        startTimer();
+    }).catch(err => {
+        document.getElementById("connectionStatus").innerHTML = "🔴 Offline";
+        document.getElementById("connectionStatus").className = "text-danger fw-bold small";
+        console.error(err);
+    });
+
+    // Receive initial state
+    connection.on("ReceiveAuctionState", function (item) {
+        updateUI(item);
+    });
+
+    // Receive live broadcasted bid
+    connection.on("ReceiveNewBid", function (item) {
+        updateUI(item);
+        if (isAuctionOpen) {
+            timeLeft = 60; // Reset timer upon receiving a new bid to keep auction active
+        }
+    });
+
+    // Handle Bid Rejection
+    connection.on("BidRejected", function (msg) {
+        alert("❌ " + msg);
+    });
+
+    function updateUI(item) {
+        currentBidValue = item.currentBid;
+        document.getElementById("itemTitle").innerText = item.title;
+        document.getElementById("itemDesc").innerText = item.description;
+        document.getElementById("currentPrice").innerText = "₹" + Number(item.currentBid).toLocaleString('en-IN');
+        document.getElementById("highestBidder").innerText = item.highestBidder;
+        document.getElementById("bidAmount").value = item.currentBid + 500;
+
+        const list = document.getElementById("bidHistoryList");
+        list.innerHTML = "";
+        if (!item.history || item.history.length === 0) {
+            list.innerHTML = '<p class="text-muted small">No bids yet. Be the first to bid!</p>';
+            return;
+        }
+
+        item.history.forEach(b => {
+            const div = document.createElement("div");
+            div.className = "p-2 mb-2 bg-light border-start border-4 border-success rounded d-flex justify-content-between align-items-center shadow-sm";
+            div.innerHTML = `
+                <div>
+                    <strong>${b.bidder}</strong>
+                    <div class="text-muted small">${b.timeStamp}</div>
+                </div>
+                <span class="badge bg-success fs-6">₹${Number(b.amount).toLocaleString('en-IN')}</span>
+            `;
+            list.appendChild(div);
+        });
+    }
+
+    function placeCustomBid() {
+        if (!isAuctionOpen) { alert("Auction has ended!"); return; }
+        const name = document.getElementById("bidderName").value.trim();
+        const amount = parseFloat(document.getElementById("bidAmount").value);
+        if (!name) { alert("Please enter your name!"); return; }
+        if (isNaN(amount) || amount <= currentBidValue) {
+            alert(`Bid must be greater than ₹${currentBidValue.toLocaleString('en-IN')}`);
+            return;
+        }
+        connection.invoke("SubmitBid", name, amount);
+    }
+
+    function quickBid(increment) {
+        if (!isAuctionOpen) { alert("Auction has ended!"); return; }
+        const name = document.getElementById("bidderName").value.trim();
+        if (!name) { alert("Please enter your name!"); return; }
+        connection.invoke("SubmitBid", name, currentBidValue + increment);
+    }
+
+    function startTimer() {
+        if (timerInterval) clearInterval(timerInterval);
+        timerInterval = setInterval(() => {
+            if (timeLeft > 0) {
+                timeLeft--;
+                document.getElementById("connectionStatus").innerText = `🟢 Live (Ends in: ${timeLeft}s)`;
+            } else {
+                clearInterval(timerInterval);
+                isAuctionOpen = false;
+                document.getElementById("connectionStatus").innerText = "🔴 AUCTION CLOSED";
+                document.getElementById("connectionStatus").className = "text-danger fw-bold small";
+                document.getElementById("liveBadge").className = "badge bg-secondary px-3 py-2 fs-6";
+                document.getElementById("liveBadge").innerText = "🔒 CLOSED";
+                document.getElementById("bidBtn").disabled = true;
+                document.querySelectorAll(".quick-bid-btn").forEach(btn => btn.disabled = true);
+            }
+        }, 1000);
+    }
+</script>
